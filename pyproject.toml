@@ -1,0 +1,12 @@
+[project]
+name = "hand-tracking"
+version = "0.1.0"
+description = "Cadre a filtres entre les deux mains (MediaPipe + OpenCV)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mediapipe>=1.0.1",
+    "numpy>=2.5.3",
+    "opencv-python>=5.0.0.93",
+    "pillow>=12.3.0",
+]
