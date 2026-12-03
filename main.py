@@ -391,8 +391,6 @@ def is_pinky_pinch(pts):
     palm = dist(pts[WRIST], pts[MIDDLE_MCP])
     return dist(pts[THUMB_TIP], pts[PINKY_TIP]) < PINCH_RATIO * palm
 
-def close(pts):
-    fermer = dist([WRiST])
 
 HORNS = (True, False, False, True)        # index + auriculaire
 PINKY_ONLY = (False, False, False, True)
