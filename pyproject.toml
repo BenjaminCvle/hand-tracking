@@ -1,7 +1,7 @@
 [project]
 name = "hand-tracking"
 version = "0.1.0"
-description = "Cadre a filtres entre les deux mains (MediaPipe + OpenCV)"
+description = "Real-time webcam video effects controlled by hand gestures (MediaPipe + OpenCV)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

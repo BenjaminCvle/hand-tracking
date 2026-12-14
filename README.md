@@ -4,25 +4,14 @@ Real-time video effects controlled with your hands, using a webcam, **MediaPipe*
 
 Stretch a frame between your two hands and a filter appears inside it, draw in the air with your index finger, or leave light trails behind your fingertips. Everything is driven by hand gestures; no mouse needed.
 
-<p align="center">
-  <img src="docs/demo.gif" alt="A frame stretched between both hands, cycling through filters: Matrix, sketch, colour, edges, halftone" width="640">
-</p>
-
-<table align="center">
-  <tr>
-    <td align="center"><img src="docs/filters.gif" alt="Changing filters inside the frame" width="380"><br><sub>Switching filters with a thumb + little finger pinch</sub></td>
-    <td align="center"><img src="docs/light-trails.gif" alt="Light trails following the fingertips" width="380"><br><sub>LIGHT mode: fading trails behind each fingertip</sub></td>
-  </tr>
-</table>
-
 ## Features
 
 - **5 modes**
-  - **FRAME**: a frame stretched between the thumbs and index fingers of both hands, with a filter inside
-  - **SCREEN**: same, but the whole picture is warped into the frame (perspective transform)
-  - **STRIPS**: 2 to 6 bands between the hands, each with a different filter
-  - **DRAW**: draw in the air with your index finger, 5 brushes, colour palette and colour picker
-  - **LIGHT**: every fingertip leaves a fading light trail, with several colour themes
+  - **FRAME** (`CADRE` on screen): a frame stretched between the thumbs and index fingers of both hands, with a filter inside
+  - **SCREEN** (`ECRAN`): same, but the whole picture is warped into the frame (perspective transform)
+  - **STRIPS** (`TOILES`): 2 to 6 bands between the hands, each with a different filter
+  - **DRAW** (`DESSIN`): draw in the air with your index finger, 5 brushes, colour palette and colour picker
+  - **LIGHT** (`LUMIERE`): every fingertip leaves a fading light trail, with several colour themes
 - **19 filters**: ASCII, neon, VHS, hologram, night vision, kaleidoscope, Matrix, sketch, pixels, glitch, CRT, invisibility…
 - **Gesture recognition**: fists, pinches, raised fingers, "horns", both index fingers touching
 - **Photo and video capture**, saved with the effects but without the interface
@@ -60,13 +49,56 @@ flowchart LR
 
 ## Getting started
 
-Requires a webcam.
+### Requirements
+
+- A **webcam**
+- **Linux, macOS or Windows**
+- **[uv](https://docs.astral.sh/uv/)**, which installs Python 3.12 and the dependencies for you
+
+Install uv if you do not have it yet:
 
 ```bash
+# Linux / macOS
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+### Install and run
+
+```bash
+git clone https://github.com/BenjaminCvle/hand-tracking.git
+cd hand-tracking
 uv run main.py
 ```
 
-`uv` installs the dependencies listed in `pyproject.toml` on the first run.
+The first run takes a minute: uv downloads Python 3.12 if needed, creates a `.venv` folder and installs the exact
+versions from `uv.lock`. The next runs start straight away. The hand detection model is already in `models/`, so
+nothing else is downloaded.
+
+<details>
+<summary>Without uv (pip)</summary>
+
+With Python 3.12 or newer already installed:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install mediapipe numpy opencv-python pillow
+python main.py
+```
+
+On Debian / Ubuntu, `python3 -m venv` needs the `python3-venv` package (`sudo apt install python3-venv`).
+</details>
+
+### Troubleshooting
+
+- **"Impossible d'ouvrir la webcam"**: another app is using the camera, or the webcam is not camera `0`. Close the
+  other app, or change `cv2.VideoCapture(0)` to `1` in `main()` at the bottom of `main.py`.
+- **macOS**: allow your terminal to use the camera (System Settings › Privacy & Security › Camera), then run it again.
+- **Window too big or too small**: change `WINDOW_SCREEN_RATIO` at the top of `main.py` (the screen width is read with
+  `xrandr` on Linux; elsewhere 1920 px is assumed).
 
 ## Controls
 
@@ -97,7 +129,6 @@ Photos and videos are saved in `captures/` (not tracked by git).
 | `main.py` | The whole app (~1,300 lines): camera loop, hand detection, gestures, modes, filters, interface |
 | `models/hand_landmarker.task` | MediaPipe hand detection model |
 | `fonts/` | Oxanium font (OFL licence) |
-| `docs/` | GIFs used in this README |
 
 ## Customising
 
@@ -105,8 +136,14 @@ Photos and videos are saved in `captures/` (not tracked by git).
 - Add a light theme: one line in `TRAIL_THEMES`.
 - Window size: `WINDOW_SCREEN_RATIO`; hold delay for gestures: `POSE_HOLD`.
 
-## Related
+## Licence
 
-[Hand 3D](https://github.com/BenjaminCvle/hand-3d) reuses the same hand detection to navigate a 3D graph of notes in the browser.
+Code under the [MIT licence](LICENSE). The Oxanium font is under the SIL Open Font License (`fonts/Oxanium-OFL.txt`);
+the MediaPipe hand landmarker model is distributed by Google under the Apache 2.0 licence.
+
+## More projects
+
+Other projects are on my GitHub profile: [github.com/BenjaminCvle](https://github.com/BenjaminCvle).
+<!-- A publier avec hand-3d : [Hand 3D](https://github.com/BenjaminCvle/hand-3d) reuses the same hand detection to navigate a 3D graph of notes in the browser. -->
 
 > Code comments and on-screen labels are in French.
