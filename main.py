@@ -41,14 +41,23 @@ WINDOW = "Hand tracking"
 WINDOW_SCREEN_RATIO = 0.7  # largeur de la fenetre par rapport a l'ecran
 
 WRIST, THUMB_TIP, INDEX_TIP, MIDDLE_MCP, PINKY_TIP = 0, 4, 8, 9, 20
-INDEX, MIDDLE, RING, PINKY = (8, 6), (12, 10), (16, 14), (20, 18)  # (bout, articulation)
-FINGERS = [INDEX, MIDDLE, RING, PINKY]
+FINGERS = [(8, 6), (12, 10), (16, 14), (20, 18)]  # (bout, articulation) de l'index a l'auriculaire
+INDEX, MIDDLE, RING, PINKY = 0, 1, 2, 3           # leur place dans Hand.fingers
 PALM = (0, 5, 9, 13, 17)  # poignet et base des doigts
 BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10),
          (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (17, 18),
          (18, 19), (19, 20), (0, 17)]
 
-PINCH_RATIO = 0.35     # distance pouce-auriculaire / taille de la paume
+# Deux seuils par geste : un pour commencer, un autre pour finir. Entre les deux on garde l'etat d'avant,
+# sinon le geste clignote quand la main est pile a la limite.
+FINGER_UP, FINGER_DOWN = 1.15, 0.95  # distance poignet-bout / poignet-articulation : doigt leve, doigt plie
+PINCH_START, PINCH_END = 0.35, 0.5   # distance pouce-auriculaire / taille de la paume
+MIN_PALM = 0.05        # paume plus petite que ca (part de la hauteur d'image) = fausse main, ou quelqu'un au fond
+LOST_DELAY = 0.2       # secondes pendant lesquelles on garde une main perdue de vue
+SMOOTH_MIN, SMOOTH_SPEED = 1.5, 0.02  # lissage : plus petit = moins de tremblement, plus grand = moins de retard
+DARK_LEVEL = 0.35      # luminosite (0 a 1) sous laquelle on eclaircit l'image donnee au detecteur
+GESTURE_HOLD = 0.1     # secondes a tenir un geste rapide (pince, index joints) : ignore une image mal lue
+FISTS_HOLD = 0.3       # secondes a tenir les deux poings pour changer de mode
 JOIN_RATIO = 0.4       # distance entre les deux index / taille de la paume pour les dire joints
 POSE_HOLD = 0.7        # secondes a tenir un signe (cornes, auriculaire) avant qu'il agisse
 MAX_BANDS = 6          # nombre maxi de bandes du mode TOILES
@@ -94,7 +103,7 @@ def f_glitch(img):
     shift = 12
     out[:, :, 2] = np.roll(img[:, :, 2], shift, axis=1)
     out[:, :, 0] = np.roll(img[:, :, 0], -shift, axis=1)
-    rng = np.random.default_rng(int(time.time() * 8))
+    rng = np.random.default_rng(int(time.monotonic() * 8))
     h = img.shape[0]
     for _ in range(6):  # quelques bandes horizontales decalees
         y = int(rng.integers(0, max(1, h - 24)))
@@ -105,13 +114,6 @@ def f_glitch(img):
 
 def f_invert(img):
     return 255 - img
-
-
-def f_edge(img):
-    edges = cv2.Canny(cv2.GaussianBlur(img, (5, 5), 0), 50, 130)
-    out = np.zeros_like(img)
-    out[edges > 0] = (0, 255, 255)
-    return out
 
 
 def f_dual_tone(img):
@@ -199,21 +201,6 @@ def f_ascii(img):
     return cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
 
 
-def f_neon(img):
-    """Contours lumineux cyan / magenta sur image assombrie."""
-    h, w = img.shape[:2]
-    edges = cv2.dilate(cv2.Canny(cv2.GaussianBlur(img, (5, 5), 0), 40, 120), None)
-    hue = 120 + 30 * np.sin(np.arange(w, dtype=np.float32) / w * 2 * math.pi + time.time() * 1.5)
-    hsv = np.empty((h, w, 3), np.uint8)
-    hsv[..., 0] = hue.astype(np.uint8)[None, :]
-    hsv[..., 1] = 210
-    hsv[..., 2] = edges
-    lines = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
-    small = cv2.GaussianBlur(cv2.resize(lines, (w // 4, h // 4), interpolation=cv2.INTER_AREA), (0, 0), 4)
-    glow = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
-    return cv2.add(cv2.add(img // 7, cv2.convertScaleAbs(glow, alpha=2.2)), lines)
-
-
 @lru_cache(maxsize=4)
 def halftone_pattern(h, w, cell):
     """Distance au centre de chaque cellule de la trame (0 au centre, ~1 dans les coins)."""
@@ -241,7 +228,7 @@ def f_vhs(img):
     out = cv2.GaussianBlur(out, (9, 1), 0)
     out[::3] = out[::3] // 4 * 3
     out = cv2.subtract(cv2.add(out, np.repeat(grain(h, w, 40), 3, axis=2)), (20, 20, 20, 0))
-    y, band = int(time.time() * 140) % h, max(8, h // 28)
+    y, band = int(time.monotonic() * 140) % h, max(8, h // 28)
     out[y:y + band] = cv2.add(np.roll(out[y:y + band], 24, axis=1), (35, 35, 35, 0))
     return out
 
@@ -251,10 +238,10 @@ def f_hologram(img):
     h, w = img.shape[:2]
     gray = CLAHE.apply(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
     gray = cv2.add(gray, cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 130))
-    flicker = 0.85 + 0.15 * math.sin(time.time() * 23)
+    flicker = 0.85 + 0.15 * math.sin(time.monotonic() * 23)
     out = (gray[..., None] * (np.float32([1.0, 0.82, 0.22]) * flicker)).astype(np.uint8)
     out[::4] = out[::4] // 3
-    rng = np.random.default_rng(int(time.time() * 10))
+    rng = np.random.default_rng(int(time.monotonic() * 10))
     for _ in range(3):
         y, band = int(rng.integers(0, max(1, h - 30))), int(rng.integers(6, 30))
         out[y:y + band] = np.roll(out[y:y + band], int(rng.integers(-30, 30)), axis=1)
@@ -270,39 +257,6 @@ def f_night(img):
     return out
 
 
-def f_mirror(img):
-    """Symetrie : la moitie gauche se reflete a droite."""
-    w = img.shape[1]
-    out = img.copy()
-    out[:, w // 2:] = img[:, :w - w // 2][:, ::-1]
-    return out
-
-
-def f_kaleidoscope(img):
-    """Le quart haut-gauche reflete quatre fois."""
-    h = img.shape[0]
-    out = f_mirror(img)
-    out[h // 2:] = out[:h - h // 2][::-1]
-    return out
-
-
-@lru_cache(maxsize=4)
-def pixel_grid(h, w):
-    """Coordonnees (x, y) de chaque pixel, pour cv2.remap."""
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    return xx, yy
-
-
-def f_waves(img):
-    """L'image ondule comme vue a travers de l'eau."""
-    h, w = img.shape[:2]
-    xx, yy = pixel_grid(h, w)
-    t, amp = time.time() * 3, h / 45
-    dx = amp * np.sin(np.arange(h, dtype=np.float32) / h * 14 + t)[:, None]
-    dy = amp * np.sin(np.arange(w, dtype=np.float32) / w * 14 + t * 1.3)[None, :]
-    return cv2.remap(img, xx + dx, yy + dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-
-
 @lru_cache(maxsize=4)
 def matrix_columns(w, cell):
     """Decalage et vitesse de chute de chaque colonne de caracteres, etales sur les pixels."""
@@ -316,18 +270,23 @@ def f_matrix(img):
     h, w = img.shape[:2]
     glyphs = f_ascii(img)[..., 0]
     phase, speed = matrix_columns(w, ascii_atlas(max(8, h // 60)).shape[2])
-    fall = (np.arange(h, dtype=np.float32)[:, None] / h - time.time() * speed - phase) % 1.0
+    fall = (np.arange(h, dtype=np.float32)[:, None] / h - time.monotonic() * speed - phase) % 1.0
     level = np.minimum(glyphs * 1.6, 255) * (0.45 + 0.55 * fall ** 2)
     head = level * (0.3 + 0.7 * (fall > 0.96))  # la tete de chaque goutte est blanche
     return np.dstack([head, level, head]).astype(np.uint8)
 
 
+def gris_passif(img):
+    """Fond toujours actif, comme la webcam de hand-3d : gris, un peu contraste, a 45 % de luminosite."""
+    gray = cv2.convertScaleAbs(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), alpha=1.15, beta=-19)
+    return cv2.cvtColor((gray * 0.45).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
 FILTERS = [
-    ("NOIR", f_noir), ("ASCII", f_ascii), ("NEON", f_neon), ("TRAME", f_halftone),
-    ("VHS", f_vhs), ("HOLOGRAMME", f_hologram), ("NUIT", f_night), ("MIROIR", f_mirror),
-    ("KALEIDOSCOPE", f_kaleidoscope), ("VAGUES", f_waves), ("MATRIX", f_matrix),
+    ("NOIR", f_noir), ("ASCII", f_ascii), ("TRAME", f_halftone),
+    ("VHS", f_vhs), ("HOLOGRAMME", f_hologram), ("NUIT", f_night), ("MATRIX", f_matrix),
     ("CROQUIS", f_sketch), ("PIXELS", f_pixelate), ("GLITCH", f_glitch),
-    ("INVERSE", f_invert), ("CONTOURS", f_edge), ("BICOLORE", f_dual_tone),
+    ("INVERSE", f_invert), ("BICOLORE", f_dual_tone),
     ("CRT", f_crt), ("INVISIBLE", f_invisible),
 ]
 MODES = ["CADRE", "ECRAN", "TOILES", "DESSIN", "LUMIERE"]
@@ -358,17 +317,7 @@ BOARD_DIM = 0.55       # mode DESSIN : luminosite de la video derriere le dessin
 # --- Gestes ---
 
 def dist(a, b):
-    return math.hypot(a[0] - b[0], a[1] - b[1])
-
-
-def finger_up(pts, finger):
-    """Doigt tendu : le bout est plus loin du poignet que l'articulation."""
-    tip, pip = finger
-    return dist(pts[tip], pts[WRIST]) > dist(pts[pip], pts[WRIST])
-
-
-def is_fist(pts):
-    return not any(finger_up(pts, f) for f in FINGERS)
+    return math.dist(a, b)  # marche en 2D comme en 3D
 
 
 def palm_center(pts):
@@ -382,51 +331,151 @@ def index_gap(hands):
     return dist(a[INDEX_TIP], b[INDEX_TIP]) / max(1.0, palm)
 
 
-def fingers_up(pts):
-    """Etat (index, majeur, annulaire, auriculaire) : True = tendu."""
-    return tuple(finger_up(pts, f) for f in FINGERS)
+class Smoother:
+    """Filtre « 1 euro » : lisse beaucoup une main lente (tremblement), tres peu une main rapide (retard)."""
+
+    def __init__(self):
+        self.pos = None
+
+    @staticmethod
+    def weight(freq, dt):
+        return 1 / (1 + 1 / (2 * math.pi * freq * dt))
+
+    def update(self, pts, now):
+        if self.pos is None:
+            self.pos, self.speed, self.time = pts, np.zeros_like(pts), now
+            return pts
+        dt = max(now - self.time, 1e-3)
+        self.time = now
+        self.speed += ((pts - self.pos) / dt - self.speed) * self.weight(1.0, dt)
+        fast = np.linalg.norm(self.speed, axis=1, keepdims=True)  # vitesse de chaque point, en pixels par seconde
+        self.pos = self.pos + (pts - self.pos) * self.weight(SMOOTH_MIN + SMOOTH_SPEED * fast, dt)
+        return self.pos
 
 
-def is_pinky_pinch(pts):
-    palm = dist(pts[WRIST], pts[MIDDLE_MCP])
-    return dist(pts[THUMB_TIP], pts[PINKY_TIP]) < PINCH_RATIO * palm
+class Hand:
+    """Une main suivie d'une image a l'autre. hand[8] donne le point 8 (bout de l'index) en pixels."""
+
+    def __init__(self):
+        self.smoother = Smoother()
+        self.pts = None             # les 21 points lisses, en pixels
+        self.fingers = [False] * 4  # index, majeur, annulaire, auriculaire : True = leve
+        self.pinch = False          # pouce et auriculaire se touchent
+
+    def __getitem__(self, i):
+        return self.pts[i]
+
+    def update(self, pts, world, now):
+        """pts : les 21 points en pixels ; world : les memes en 3D (metres)."""
+        palm = dist(pts[WRIST], pts[MIDDLE_MCP])
+        if self.pts and dist(palm_center(self), palm_center(pts)) > 2 * palm:
+            self.smoother = Smoother()  # la main a saute d'un coup : on ne lisse pas le trajet
+        self.seen = now
+        self.pts = [(int(x), int(y)) for x, y in self.smoother.update(pts, now).round()]
+        # Doigts leves : en 3D, pour que ca marche meme si la main est penchee vers la camera
+        for i, (tip, joint) in enumerate(FINGERS):
+            ratio = dist(world[tip], world[WRIST]) / dist(world[joint], world[WRIST])
+            self.fingers[i] = ratio > (FINGER_DOWN if self.fingers[i] else FINGER_UP)
+        # Pince : dans l'image, car la profondeur est trop imprecise pour dire si deux doigts se touchent
+        gap = dist(pts[THUMB_TIP], pts[PINKY_TIP]) / palm
+        self.pinch = gap < (PINCH_END if self.pinch else PINCH_START)
+
+    @property
+    def fist(self):
+        return not any(self.fingers)
+
+
+def brighten(img):
+    """Eclaircit une image sombre pour aider le detecteur (l'image affichee, elle, ne change pas)."""
+    level = img[::8, ::8].mean() / 255
+    if level >= DARK_LEVEL:
+        return img
+    gamma = max(0.4, math.log(0.4) / math.log(max(level, 0.01)))
+    return cv2.LUT(img, (255 * (np.arange(256) / 255) ** gamma).astype(np.uint8))
+
+
+class HandTracker:
+    """Detecte les mains avec MediaPipe, ecarte les fausses et retrouve chaque main d'une image a l'autre."""
+
+    def __init__(self):
+        options = mp.tasks.vision.HandLandmarkerOptions(
+            base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL)),
+            running_mode=mp.tasks.vision.RunningMode.VIDEO,
+            num_hands=2,
+        )
+        self.detector = mp.tasks.vision.HandLandmarker.create_from_options(options)
+        self.hands = []
+        self.last_ms = -1
+        self.bright = False  # donner une image eclaircie au detecteur
+
+    def detect(self, frame, now):
+        """Renvoie les mains suivies (2 au maximum) pour cette image."""
+        rgb = cv2.cvtColor(brighten(frame) if self.bright else frame, cv2.COLOR_BGR2RGB)
+        self.last_ms = max(self.last_ms + 1, int(now * 1000))  # MediaPipe exige un temps qui augmente toujours
+        result = self.detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), self.last_ms)
+        if not result.hand_landmarks:  # rien vu : on essaie l'autre reglage a l'image suivante
+            self.bright = not self.bright
+        h, w = frame.shape[:2]
+        found = []
+        for points, world in zip(result.hand_landmarks, result.hand_world_landmarks):
+            found.append((np.float32([(p.x * w, p.y * h) for p in points]), [(p.x, p.y, p.z) for p in world]))
+        return self.follow(self.real_hands(found, h), now)
+
+    @staticmethod
+    def real_hands(found, h):
+        """Enleve les mains minuscules et les doublons (deux detections sur la meme main)."""
+        kept = []
+        for pts, world in found:
+            palm = dist(pts[WRIST], pts[MIDDLE_MCP])
+            double = any(dist(palm_center(pts), palm_center(other)) < palm / 2 for other, _ in kept)
+            if palm > MIN_PALM * h and not double:
+                kept.append((pts, world))
+        return kept
+
+    def follow(self, found, now):
+        """Associe chaque main vue a la main suivie la plus proche."""
+        pairs = sorted((dist(palm_center(hand), palm_center(pts)), i, j)
+                       for i, hand in enumerate(self.hands) for j, (pts, _) in enumerate(found))
+        match = {}  # numero de la main vue -> main suivie
+        for _, i, j in pairs:
+            if j not in match and self.hands[i] not in match.values():
+                match[j] = self.hands[i]
+        for j, (pts, world) in enumerate(found):
+            if j not in match:
+                match[j] = Hand()
+                self.hands.append(match[j])
+            match[j].update(pts, world, now)
+        # une main perdue un court instant reste ou elle etait : le cadre et les traits ne sautent pas
+        self.hands = [hand for hand in self.hands if now - hand.seen < LOST_DELAY]
+        return self.hands
+
+    def close(self):
+        self.detector.close()
 
 
 HORNS = (True, False, False, True)        # index + auriculaire
 PINKY_ONLY = (False, False, False, True)
 
 
-class Trigger:
-    """Declenche une seule fois quand un geste commence, avec un delai anti-rebond."""
-
-    def __init__(self):
-        self.active = False
-        self.last = 0.0
-
-    def update(self, on):
-        fired = on and not self.active and time.time() - self.last > COOLDOWN
-        if fired:
-            self.last = time.time()
-        self.active = on
-        return fired
-
-
 class Hold:
-    """Declenche une seule fois quand un signe est tenu POSE_HOLD secondes."""
+    """Declenche une seule fois quand un geste est tenu `delay` secondes ; il faut le relacher pour recommencer."""
 
-    def __init__(self):
+    def __init__(self, delay):
+        self.delay = delay
         self.since = None
         self.fired = False
+        self.last = 0.0  # heure du dernier declenchement
 
     def update(self, on):
+        now = time.monotonic()
         if not on:
             self.since, self.fired = None, False
             return False
         if self.since is None:
-            self.since = time.time()
-        if self.fired or time.time() - self.since < POSE_HOLD:
+            self.since = now
+        if self.fired or now - self.since < self.delay or now - self.last < COOLDOWN:
             return False
-        self.fired = True
+        self.fired, self.last = True, now
         return True
 
 
@@ -642,8 +691,8 @@ class Frame:
                 self.blocked, self.grab = True, None
         elif not self.blocked:
             if self.fist_since is None:
-                self.fist_since = time.time()
-            elif time.time() - self.fist_since > ANCHOR_HOLD:
+                self.fist_since = time.monotonic()
+            elif time.monotonic() - self.fist_since > ANCHOR_HOLD:
                 self.take(closed[0], w, h)
         return None if self.quad is None else untangle(self.quad) if any(self.anchored) else self.quad
 
@@ -717,7 +766,8 @@ class Whiteboard:
         self.custom_at = 0.0  # sa position sur le nuancier (0 en haut, 1 en bas)
         self.prev = None     # dernier point trace
         self.before = None   # celui d'avant, pour raccorder le coeur blanc du NEON
-        self.tip = None      # position lissee de l'index
+        self.hand = None     # la main qui dessine
+        self.tip = None      # position de son index
         self.width = 0.0     # epaisseur courante de la PLUME
         self.travel = 0.0    # chemin parcouru depuis la derniere etoile
         self.rng = np.random.default_rng()
@@ -748,13 +798,16 @@ class Whiteboard:
             self.canvas, self.glow = np.zeros_like(out), np.zeros_like(out)
         boxes, bar = self.boxes(w, s), self.spectrum(w, h, s)
 
-        hand = next((p for p in hands if finger_up(p, INDEX)), None)
-        if hand is None:
-            self.prev = self.tip = self.hover_clear = None
-        else:
-            raw = np.array(hand[INDEX_TIP], np.float32)
-            self.tip = raw if self.tip is None else self.tip * 0.5 + raw * 0.5  # lissage
-            self.step(hand, tuple(int(v) for v in self.tip), boxes, bar, s)
+        drawing = [p for p in hands if p.fingers[INDEX]]
+        hand = self.hand if self.hand in drawing else next(iter(drawing), None)  # on garde la meme main
+        if hand is not self.hand:
+            self.prev = self.hover_clear = None
+        self.hand = hand
+        if hand is not None:
+            self.tip = hand[INDEX_TIP]
+            if self.prev is not None and dist(self.prev, self.tip) > w / 4:  # saut : pas de trait a travers l'image
+                self.prev = None
+            self.step(hand, self.tip, boxes, bar, s)
 
         small = cv2.resize(self.glow, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
         halo = cv2.resize(cv2.GaussianBlur(small, (0, 0), 3 * s), (w, h), interpolation=cv2.INTER_LINEAR)
@@ -763,7 +816,7 @@ class Whiteboard:
         self.draw_palette(out, boxes, s)
         self.draw_spectrum(out, bar, s)
         if hand is not None:
-            self.draw_cursor(out, tuple(int(v) for v in self.tip), s)
+            self.draw_cursor(out, self.tip, s)
 
     def draw_cursor(self, out, tip, s):
         color = self.color()
@@ -788,13 +841,13 @@ class Whiteboard:
             if hit < len(PALETTE):
                 self.choice, self.hover_clear = hit, None
             elif self.hover_clear is None:
-                self.hover_clear = time.time()
-            elif time.time() - self.hover_clear > CLEAR_DWELL:
+                self.hover_clear = time.monotonic()
+            elif time.monotonic() - self.hover_clear > CLEAR_DWELL:
                 self.clear()
                 self.hover_clear = None
             return
         self.hover_clear = None
-        if finger_up(hand, MIDDLE) or finger_up(hand, PINKY):  # index + majeur (ou cornes) : stylo leve
+        if hand.fingers[MIDDLE] or hand.fingers[PINKY]:  # index + majeur (ou cornes) : stylo leve
             self.prev = None
             return
         color = self.color()
@@ -852,7 +905,7 @@ class Whiteboard:
                 cv2.circle(out, c, r + round(6 * s), WHITE, 1, cv2.LINE_AA)
         if self.hover_clear is not None:  # jauge de confirmation sous EFFACER
             x1, y1, x2, y2 = boxes[-1]
-            done = min(1.0, (time.time() - self.hover_clear) / CLEAR_DWELL)
+            done = min(1.0, (time.monotonic() - self.hover_clear) / CLEAR_DWELL)
             half = int((x2 - x1) * 0.3 * done)
             cx, y = (x1 + x2) // 2, y2 - round(10 * s)
             cv2.line(out, (cx - half, y), (cx + half, y), WHITE, max(1, round(1.5 * s)), cv2.LINE_AA)
@@ -878,7 +931,7 @@ class LightTrails:
     def __init__(self):
         self.canvas = None
         self.theme = 0  # index dans TRAIL_THEMES
-        self.prev = []  # bouts des doigts a l'image precedente, une liste par main
+        self.prev = {}  # main -> bouts de ses doigts a l'image precedente
 
     def clear(self):
         if self.canvas is not None:
@@ -888,17 +941,17 @@ class LightTrails:
         h, w = out.shape[:2]
         if self.canvas is None or self.canvas.shape != out.shape:
             self.canvas = np.zeros_like(out)
-        self.canvas = cv2.convertScaleAbs(self.canvas, alpha=TRAIL_DECAY)
+        # - 1 : sinon l'arrondi bloque les pixels sombres et la trainee ne disparait jamais tout a fait
+        self.canvas = cv2.subtract(cv2.convertScaleAbs(self.canvas, alpha=TRAIL_DECAY), (1, 1, 1, 0))
         _, colors, glow_strength, dim, gray = TRAIL_THEMES[self.theme]
         if colors is None:  # une teinte par doigt, qui tourne avec le temps
-            colors = [hue_color((time.time() * 0.25 + i / 5) % 1) for i in range(5)]
+            colors = [hue_color((time.monotonic() * 0.25 + i / 5) % 1) for i in range(5)]
 
-        tips = [[pts[i] for i in TIPS] for pts in sorted(hands, key=lambda p: p[WRIST][0])]
-        if len(tips) == len(self.prev):
-            for hand_tips, prev_tips in zip(tips, self.prev):
-                for tip, prev, color in zip(hand_tips, prev_tips, colors):
-                    if dist(tip, prev) < w / 4:  # pas de trait quand les mains s'echangent
-                        cv2.line(self.canvas, prev, tip, color, max(2, round(4 * s)), cv2.LINE_AA)
+        tips = {hand: [hand[i] for i in TIPS] for hand in hands}
+        for hand, hand_tips in tips.items():
+            for tip, prev, color in zip(hand_tips, self.prev.get(hand, hand_tips), colors):
+                if dist(tip, prev) < w / 4:  # pas de trait si la main saute d'un coup
+                    cv2.line(self.canvas, prev, tip, color, max(2, round(4 * s)), cv2.LINE_AA)
         self.prev = tips
 
         small = cv2.resize(self.canvas, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
@@ -910,20 +963,15 @@ class LightTrails:
 
 class App:
     def __init__(self):
-        options = mp.tasks.vision.HandLandmarkerOptions(
-            base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL)),
-            running_mode=mp.tasks.vision.RunningMode.VIDEO,
-            num_hands=2,
-        )
-        self.detector = mp.tasks.vision.HandLandmarker.create_from_options(options)
+        self.tracker = HandTracker()
         self.filter_idx = 0
         self.mode_idx = 0
         self.bands = 3             # nombre de bandes du mode TOILES
-        self.pinch = Trigger()
-        self.fists = Trigger()
-        self.horns = Hold()
-        self.pinky = Hold()
-        self.join = Trigger()
+        self.pinch = Hold(GESTURE_HOLD)
+        self.fists = Hold(FISTS_HOLD)
+        self.horns = Hold(POSE_HOLD)
+        self.pinky = Hold(POSE_HOLD)
+        self.join = Hold(GESTURE_HOLD)
         self.joined = False        # les index des deux mains se touchent
         self.full = False          # le filtre remplit toute l'image au lieu du cadre
         self.frame = Frame()
@@ -940,7 +988,7 @@ class App:
         self.label_tip = None      # bout de l'index ou ecrire le nom du filtre (CADRE / ECRAN)
         self.toast = ("", 0.0)     # (message, heure de fin d'affichage)
         self.fps = 0.0
-        self.last_frame = time.time()
+        self.last_frame = time.monotonic()
 
     def next_filter(self, step=1):
         """Filtre suivant ; en mode DESSIN le pinceau suivant, en mode LUMIERE le theme de couleurs suivant."""
@@ -968,13 +1016,13 @@ class App:
             self.notify(f"MODE {MODES[idx]}")
 
     def notify(self, message):
-        self.toast = (message, time.time() + TOAST_TIME)
+        self.toast = (message, time.monotonic() + TOAST_TIME)
 
     def capture_background(self):
-        self.background_at = time.time() + BACKGROUND_DELAY
+        self.background_at = time.monotonic() + BACKGROUND_DELAY
 
     def capture_photo(self):
-        self.photo_at = time.time() + PHOTO_DELAY
+        self.photo_at = time.monotonic() + PHOTO_DELAY
 
     def clear(self):
         self.board.clear()
@@ -1001,7 +1049,7 @@ class App:
 
     def record(self, img):
         """Ajoute `img` a la video, en repetant l'image au besoin pour tenir RECORD_FPS."""
-        now = time.time()
+        now = time.monotonic()
         if self.writer is None:
             CAPTURES.mkdir(exist_ok=True)
             path = CAPTURES / time.strftime("video-%Y%m%d-%H%M%S.mp4")
@@ -1015,42 +1063,36 @@ class App:
     def save_photo(self, img):
         CAPTURES.mkdir(exist_ok=True)
         cv2.imwrite(str(CAPTURES / time.strftime("photo-%Y%m%d-%H%M%S.png")), img)
-        self.flash_at = time.time()
+        self.flash_at = time.monotonic()
         self.notify("PHOTO ENREGISTREE")
 
     def close(self):
         self.stop_recording()
-        self.detector.close()
+        self.tracker.close()
 
-    def process(self, frame, timestamp_ms):
+    def process(self, frame):
         """Detecte les mains dans `frame` (BGR, deja en miroir) et renvoie l'image finale."""
-        h, w = frame.shape[:2]
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        result = self.detector.detect_for_video(
-            mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), timestamp_ms
-        )
-        hands = [[(int(p.x * w), int(p.y * h)) for p in hand] for hand in result.hand_landmarks]
-        return self.compose(frame, hands)
+        return self.compose(frame, self.tracker.detect(frame, time.monotonic()))
 
     def compose(self, frame, hands):
-        """Applique gestes et effets pour des mains deja detectees (listes de 21 points en pixels)."""
+        """Applique gestes et effets pour des mains deja detectees (objets Hand)."""
         s = frame.shape[0] / 720
-        if self.background_at and time.time() >= self.background_at:
+        if self.background_at and time.monotonic() >= self.background_at:
             STATE["background"] = frame.copy()
             self.background_at = None
             self.notify("FOND CAPTURE")
 
-        fists = [is_fist(pts) for pts in hands]
+        fists = [hand.fist for hand in hands]
         if self.fists.update(len(hands) == 2 and all(fists)):
             self.next_mode()
         mode = MODES[self.mode_idx]
-        pinch = any(is_pinky_pinch(p) and not f for p, f in zip(hands, fists))
-        if self.pinch.update(pinch):
+        if self.pinch.update(any(hand.pinch and not hand.fist for hand in hands)):
             self.next_filter()
         self.hold_gestures(hands, mode)
 
         name, filt = FILTERS[self.filter_idx]
-        out = frame.copy()
+        # fond gris passif dans les modes a cadre ; DESSIN et LUMIERE ont deja leur propre fond
+        out = frame.copy() if mode in ("DESSIN", "LUMIERE") else gris_passif(frame)
         self.label_tip = None
         if mode == "DESSIN":
             self.board.update(out, hands, s)
@@ -1086,18 +1128,18 @@ class App:
                 self.frame.draw(out, s)
             for pts in hands:
                 draw_hand(out, pts, s)
-            if quad is not None and mode != "TOILES":
+            if hands and quad is not None and mode != "TOILES":
                 self.label_tip = min(hands, key=lambda p: p[WRIST][0])[INDEX_TIP]
         # photos et videos : l'image avec ses effets, sans l'interface
-        if self.photo_at and time.time() >= self.photo_at:
+        if self.photo_at and time.monotonic() >= self.photo_at:
             self.photo_at = None
             self.save_photo(out)
         if self.recording:
             self.record(out)
             out = out.copy()  # l'interface ne doit pas finir dans la video
 
-        self.fps = self.fps * 0.9 + 0.1 / max(1e-3, time.time() - self.last_frame)
-        self.last_frame = time.time()
+        self.fps = self.fps * 0.9 + 0.1 / max(1e-3, time.monotonic() - self.last_frame)
+        self.last_frame = time.monotonic()
         if self.show_hud:
             self.draw_hud(out, mode, name, s)
         self.draw_overlays(out, s)
@@ -1105,7 +1147,7 @@ class App:
 
     def hold_gestures(self, hands, mode):
         """Signes a tenir : cornes = video, auriculaire seul = liberer / effacer."""
-        poses = [fingers_up(p) for p in hands]
+        poses = [tuple(hand.fingers) for hand in hands]
         if self.horns.update(HORNS in poses):
             self.toggle_recording()
         if self.pinky.update(PINKY_ONLY in poses):
@@ -1172,7 +1214,7 @@ class App:
 
     def draw_overlays(self, img, s):
         """Ce qui reste affiche meme interface masquee : enregistrement, comptes a rebours, messages."""
-        now = time.time()
+        now = time.monotonic()
         h, w = img.shape[:2]
         m, small = round(20 * s), 13 * s
 
@@ -1248,6 +1290,7 @@ def window_closed():
 
 def main():
     cap = cv2.VideoCapture(0)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # toujours l'image la plus recente (moins de retard)
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # 720p fluide
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
@@ -1263,10 +1306,9 @@ def main():
     fullscreen = False
 
     app = App()
-    start = time.time()
     while ok:
         frame = cv2.flip(frame, 1)  # effet miroir
-        cv2.imshow(WINDOW, letterbox(app.process(frame, int((time.time() - start) * 1000))))
+        cv2.imshow(WINDOW, letterbox(app.process(frame)))
 
         key = cv2.waitKey(1) & 0xFF
         if key in (ord("q"), 27) or window_closed():
